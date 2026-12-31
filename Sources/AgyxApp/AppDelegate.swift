@@ -28,6 +28,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         get { defaults.object(forKey: "keepPinned") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "keepPinned") }
     }
+    private var menuBarBucket: String {
+        get { defaults.string(forKey: "menuBarBucket") ?? "lowest" }
+        set { defaults.set(newValue, forKey: "menuBarBucket") }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -205,16 +209,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildPanel()
     }
 
-    /// The menu bar shows only the chosen account's quota: its most constrained bucket.
+    /// The menu bar shows the chosen account's quota for the selected bucket
+    /// (defaults to the most constrained bucket, matching previous behavior).
     private func updateStatusTitle() {
         guard let button = statusItem?.button else { return }
         var attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)]
         let email = slotEmail
         let r = email.flatMap { e in results.first { $0.key.caseInsensitiveCompare(e) == .orderedSame }?.value }
+        let selected: Double?
+        if menuBarBucket == "lowest" {
+            selected = r?.lowest
+        } else {
+            selected = r?.groups.flatMap(\.buckets).first(where: { $0.id == menuBarBucket })?.remaining ?? r?.lowest
+        }
         let text: String
-        if let low = r?.lowest {
-            text = String(format: "%.0f%%", low * 100)
-            if low < 0.2 { attrs[.foregroundColor] = NSColor.systemRed }
+        if let val = selected {
+            text = String(format: "%.0f%%", val * 100)
+            if val < 0.2 { attrs[.foregroundColor] = NSColor.systemRed }
         } else {
             text = loading ? "…" : "--%"
         }
@@ -416,6 +427,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pin.state = keepPinned ? .on : .off
         pin.toolTip = "Running agy sessions write their own account back about once an hour; put the chosen one back right away."
         m.addItem(pin)
+        let badgeMenu = NSMenu()
+        let options: [(String, String)] = [
+            ("Lowest", "lowest"),
+            ("Gemini Week", "gemini-weekly"),
+            ("Gemini 5h", "gemini-5h"),
+            ("Claude/GPT Week", "3p-weekly"),
+            ("Claude/GPT 5h", "3p-5h"),
+        ]
+        for (title, key) in options {
+            let item = NSMenuItem(title: title, action: #selector(selectMenuBarBucket(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = key
+            item.state = menuBarBucket == key ? .on : .off
+            badgeMenu.addItem(item)
+        }
+        let badgeRoot = NSMenuItem(title: "Menu Bar Quota", action: nil, keyEquivalent: "")
+        badgeRoot.submenu = badgeMenu
+        m.addItem(badgeRoot)
         let copyImage = NSMenuItem(title: "Copy as Image", action: #selector(copyAsImage), keyEquivalent: "")
         copyImage.target = self
         copyImage.toolTip = "Copy this panel as a picture on a solid background, for sharing."
@@ -623,6 +652,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func togglePinned() {
         keepPinned.toggle()
+    }
+
+    @objc private func selectMenuBarBucket(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        menuBarBucket = key
+        render()
     }
 
     @objc private func refreshNow() {
